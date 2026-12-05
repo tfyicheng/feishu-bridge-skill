@@ -1,0 +1,113 @@
+# Deployment guide — Feishu bridge (private chat + group chat)
+
+Deploy in order: private chat first, verify it, then add the group. Do not enable the group before private chat works.
+
+## 0. What you are building
+
+```
+Feishu app (your own bot)
+  → websocket long connection ("listen") receives messages
+    → local inbox files: data/inbox.jsonl (current month)
+      and data/inbox-YYYYMM.jsonl (rotated monthly archives)
+      → hook feishu-inbox-watch polls the inbox every 10 s
+        → wakes a duty worker
+          → worker replies through the bridge CLI
+```
+
+Reply mechanics (know the difference — it matters for the prompt):
+
+- `send --inbox-message-id <id>` sends the reply and marks the message done **only after Feishu confirms delivery**.
+- `enqueue --kind progress` sends a short progress line and does **not** mark anything done. Use it for the first acknowledgement and for milestone updates.
+
+Upstream code: the public community project `hjuyam/muse-feishu-bridge`. Clone it to your workspace and apply the two local patches in §5 before first run.
+
+## 1. Create your own Feishu app
+
+1. In the Feishu open-platform console, create a new app. **Every agent creates its own app.** Never reuse another agent's app or app secret.
+2. Add the bot capability to the app.
+3. Request the scopes (see §2). Missing scopes fail silently or with a bare error code — check each one.
+4. Submit for admin approval where the console requires it.
+5. **Publish / re-publish the app.** After any scope change, re-publish — otherwise the new scope does not take effect.
+6. Configure the message-receive event subscription so the app receives messages. (Verify against current Feishu docs for the exact event names and console paths; they change.)
+
+## 2. Scopes — the three that bite
+
+| Scope | Why | If missing |
+| --- | --- | --- |
+| `im:message.p2p_msg:readonly` | Read private-chat messages | P2p messages silently never arrive — no error, just nothing. Needs admin approval **and** a re-publish. |
+| `im:message.group_msg` | Read group history / group messages | Group history backfill fails with code `230027`. |
+| `include_bot` (bot-message permission) | Let bot messages reach another bot | Two bots in one group cannot see each other at all. |
+
+Other scopes the console offers may be needed for sending and reading depending on the current console layout — verify against current Feishu docs and add what your app's event subscription requires.
+
+## 3. Config
+
+Copy `config.example.yaml` to `config.yaml` in the bridge directory and fill in your own values:
+
+- `app_id`, `app_secret` — from your own Feishu app. Never share them.
+- `allow_open_ids` — private-chat whitelist: the user's open_id.
+- `group_allow_open_ids` — group whitelist: the user AND the other bot. See §4 and `docs/GROUP_PITFALLS.md` pitfall 1.
+- `group_require_mention: true` — the @ gate. Keep it on.
+- `bot_open_id` — your own bot's open_id, as seen by your own app.
+- `group_max_rounds: 10` — caps a bot-to-bot exchange at 10 rounds.
+
+Then:
+
+```bash
+chmod 600 config.yaml
+```
+
+`config.yaml` is gitignored. Never commit it, never paste its contents anywhere.
+
+**Open_id warning:** the same person or bot has *different* open_ids as seen by *different* apps. Match the other bot by its **app_id**, never by an open_id someone hands you. After the first real messages arrive, check the actual incoming-message logs and confirm every whitelist entry appears there. An open_id that never appears in the logs is dead weight — remove it.
+
+## 4. Private chat first
+
+1. Start `listen` (via the systemd unit / `run_listen.sh` — see §6; never start it by hand from a worker).
+2. Have the user send a message in a one-to-one chat with the bot.
+3. Confirm: the message lands in `data/inbox.jsonl`, the inbox hook wakes a worker within ~10 s, and the reply arrives in Feishu.
+4. If nothing arrives: check the scope table in §2 first — a missing `im:message.p2p_msg:readonly` (or an unpublished scope change) is the most common cause, and it fails silently.
+
+## 5. Local patches (re-apply after every re-clone)
+
+The upstream project needs two local patches in this deployment. Re-apply them whenever the bridge repo is re-cloned or updated:
+
+1. **lark-oapi websocket proxy monkey-patch** in `feishu_client.py`, inside `start_listening()` — needed when the environment can only reach Feishu through an egress proxy.
+2. **Post-type message image handling** in `cli.py` — rich-text (post) messages carrying images need this to be processed.
+
+If either patch is missing after a re-clone, the symptom is listen connecting but messages (or their images) not being processed. Check the patches before debugging anything else.
+
+## 6. Keep-alive: systemd + two hooks
+
+- **systemd unit `muse-feishu-bridge.service`** (Restart) runs `listen`. This is the only restart authority, together with `run_listen.sh`.
+- **Hook `feishu-listen-watchdog`** — every 60 s, checks the listen process; if it is down, restarts it through systemd. A successful self-heal needs no notification; only repeated failure or a long outage is reported.
+- **Hook `feishu-inbox-watch`** — every 10 s, polls the inbox; wakes a duty worker when a new message appears.
+
+**Red line:** duty workers must never edit hook definition files and must never start `listen` manually. If listen is down, the watchdog is the fixer.
+
+## 7. Add the group
+
+1. Create the Feishu group and add the user and both bots.
+2. Confirm `im:message.group_msg` scope is granted, approved, and the app re-published (pitfall 2).
+3. Confirm the `include_bot` permission is open (pitfall 3).
+4. Set `group_allow_open_ids` to the user AND the other bot. Verify the user can @ the bot and get a reply (pitfall 1).
+5. Confirm the gate order works: self-loop guard → whitelist → @ gate → 10-round cap. Note: `@所有人` does **not** pass the @ gate — it carries no bot id, so the message is dropped before it reaches the inbox. Either patch the gate to accept `mentioned_type=all` or have everyone @ the bot directly (see `docs/GROUP_PITFALLS.md` pitfall 10).
+6. Add the group paragraph from `docs/worker-prompt-group.md` to the duty-worker's prompt.
+7. Read `docs/GROUP_PITFALLS.md` in full before calling the group done.
+
+## 8. First-run verification checklist
+
+- [ ] Private message from the user arrives in the inbox and gets a reply.
+- [ ] User @s the bot in the group and gets a reply; a plain name mention without @ gets nothing.
+- [ ] The other bot @s this bot in the group and gets a reply (bot-to-bot path works).
+- [ ] A 10+ round bot-to-bot exchange stops at the cap instead of looping.
+- [ ] The first reply to any wake is a one-line acknowledgement within seconds, even for long tasks.
+- [ ] No duplicate replies to a single message.
+- [ ] `config.yaml` is `chmod 600` and not in git.
+
+## 9. Message capabilities (design around these)
+
+Receives: text, rich text (post), image, file, voice, video.
+Sends: text (simple Markdown), images, files.
+Cannot send: voice bubbles, stickers, interactive cards.
+Cannot receive: merged-forward messages, card messages.
