@@ -118,6 +118,18 @@ Every item below happened in production with two agents (小m and 小m2号) shar
 - **Why:** the watchdog checked `pgrep` and the systemd unit only. Nothing proved the websocket event loop itself was receiving anything. A process can be alive and its long connection dead.
 - **Fix:** `listen` writes `data/wss_status.json` every 30 s: `connected` (flipped around `start_listening()`), `last_heartbeat`, `last_event_at` (updated on every received event), `last_backfill_at`, `pid`. The watchdog restarts the service when `last_heartbeat` is stale over 180 s, or `connected` stays false over 300 s — and verifies recovery by a **fresh heartbeat**, not just a live process. Recovery stays silent per the operator's rule; only repeated failure wakes anyone. See `docs/DEPLOY.md` §6.
 
+## 19. Forwarding sends a real message — there is no dry-run
+
+- **What happened:** the suite's `forward` / `merge-forward` commands could not be live-tested without a recipient, because one call sends one real message to the receiver. The code was verified by CLI parsing only.
+- **Why:** forwarding is a send operation, not a read. There is no test mode in the API.
+- **Fix:** before testing or using forward, pick a recipient chat and accept that they will receive a forwarded message. Never forward "just to check it works" to the user or a group.
+
+## 20. Image/file upload needs `im:resource` — downloads work without it
+
+- **What happened:** `send-image` / `send-file` failed with 99991672: "One of the following scopes is required: [im:resource:upload, im:resource]" — even though the same app downloads attachments fine and the scopes list API never showed `im:resource` as granted.
+- **Why:** uploading and downloading take different scopes. Downloads of user-sent attachments go through the message-resource API, which the already-granted `im:message` covers. Uploads go through the image/file upload APIs, which require `im:resource:upload` or `im:resource`. The scopes list API only shows what was applied for — an absent scope name there does not mean the feature works.
+- **Fix:** open `im:resource` (or `im:resource:upload`) in the console and publish a new version before using image/file sending. The 99991672 error names the missing scope itself — print it and stop, do not retry. The Typing reaction (`typing add`) works without any extra scope — `im:message` covers it (verified live 2026-12-05).
+
 ---
 
 *End of list. If you hit a new group pitfall, add it here with the same three parts: what happened → why → fix.*
