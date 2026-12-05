@@ -111,9 +111,10 @@ If either patch is missing after a re-clone, the symptom is listen connecting bu
 ## 9. Message capabilities (design around these)
 
 Receives: text, rich text (post), image, file, voice, video.
-Sends: text (simple Markdown), images, files.
-Cannot send: voice bubbles, stickers, interactive cards.
-Cannot receive: merged-forward messages, card messages.
+Sends: text (simple Markdown), images, files, interactive cards (auto: short text stays text, long/structured content becomes a card).
+Cannot send: voice bubbles, stickers.
+Cannot receive: card messages. Merged-forward messages arrive as one merged inbox entry (full text expanded, 1.5 s coalesce with follow-ups); quote-replies carry the quoted original in `parent_text`.
+Long text is chunked at 4000 chars, @ only on the first chunk. Image/file sending needs the `im:resource` (or `im:resource:upload`) scope — without it uploads fail with 99991672 even though downloads work (see `docs/GROUP_PITFALLS.md` pitfall 20).
 
 ## 10. Change list — P0 self-loop fix + P1 reliability (2026-12-05, ysenman integration)
 
@@ -125,3 +126,19 @@ Port these in order; each is a small, independently verifiable change. The refer
 4. **P1 — heartbeat.** `listen` writes `data/wss_status.json` every 30 s (see §6); the watchdog restarts on a stale heartbeat (>180 s) or a connection down over 300 s, and verifies recovery by a fresh heartbeat. See `docs/GROUP_PITFALLS.md` pitfall 18.
 
 What was deliberately **not** ported: the SQLite message store + HTTP queue API (a full rewrite of the inbox/outbox for no user-visible gain), and outage push notifications (the operator's rule is silent recovery; only repeated failure wakes anyone).
+
+## 11. Suite — docs, tasks, chat, drive, bitable, history (P3, 2026-12-05)
+
+The full Feishu suite lives in a separate module, `src/muse_feishu_bridge/suite.py`, with its own CLI — it never touches `listen`, the inbox/outbox, or the hook definitions:
+
+```bash
+cd <bridge> && PYTHONPATH=src .venv/bin/python -m muse_feishu_bridge.suite <command>
+```
+
+- **Docs:** `doc-create --title "T" --content "Markdown" --share-to <user open_id>` — creates a docx doc and returns `https://feishu.cn/docx/<id>`. **A bot-created doc is private to the bot by default — always `--share-to` the user's open_id, or the user cannot open it.** Sharing is covered by the already-granted `drive:drive` scope; `drive:permission` is NOT needed (verified 2026-12-05). `doc-comment` commands need `docs:document.comment:*`.
+- **Tasks:** `task-create/get/list/update/complete/reopen`. Note the tenant limitation: `task-list` returns an empty list under a tenant token — the server filters by person and needs a user token for search. Do not write it up as "list is broken".
+- **Chat:** `chat-create/info/members`, `chat-announce-get/write/append` (announcement needs `im:chat.announcement:*` in the **tenant** identity; user-only is not enough).
+- **Drive:** `drive-list/info/mkdir/upload` (read needs `drive:drive:readonly`; upload/mkdir work with `drive:drive`).
+- **Bitable:** `bitable-meta/fields/records/append/update/delete` (needs `bitable:app`).
+- **History / forward / recall:** `history <chat_id>`, `forward` / `merge-forward`, `recall` (needs `im:message:recall`, and only the bot's own messages within 24 h). **Forwarding sends a real message to the receiver — there is no dry-run** (see `docs/GROUP_PITFALLS.md` pitfall 19).
+- Errors follow the same rule as the bridge: `FeishuError` + retry only `{429, 1254290, 1254291, 1255040, 1254607}`; 99991672 prints the missing scope names and never retries. Credentials come only from `config.yaml`.
