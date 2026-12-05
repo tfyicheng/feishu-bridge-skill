@@ -83,6 +83,7 @@ If either patch is missing after a re-clone, the symptom is listen connecting bu
 - **systemd unit `muse-feishu-bridge.service`** (Restart) runs `listen`. This is the only restart authority, together with `run_listen.sh`.
 - **Hook `feishu-listen-watchdog`** — every 60 s, checks the listen process; if it is down, restarts it through systemd. A successful self-heal needs no notification; only repeated failure or a long outage is reported.
 - **Hook `feishu-inbox-watch`** — every 10 s, polls the inbox; wakes a duty worker when a new message appears.
+- **Heartbeat file `data/wss_status.json`** (2026-12-05): `listen` writes it every 30 s — `connected` (true while `start_listening()` is running), `last_heartbeat`, `last_event_at`, `last_backfill_at`, `pid`. The watchdog treats a heartbeat stale over 180 s, or `connected == false` for over 300 s, as a dead long connection even when the process is alive, and restarts the service; recovery is verified by a **fresh heartbeat**, not just a live process. Process-alive ≠ websocket-alive — the 2026-12-01 outage (process alive, polling dead for 1.5 h) is the proof. See `docs/GROUP_PITFALLS.md` pitfall 18.
 
 **Red line:** duty workers must never edit hook definition files and must never start `listen` manually. If listen is down, the watchdog is the fixer.
 
@@ -113,3 +114,14 @@ Receives: text, rich text (post), image, file, voice, video.
 Sends: text (simple Markdown), images, files.
 Cannot send: voice bubbles, stickers, interactive cards.
 Cannot receive: merged-forward messages, card messages.
+
+## 10. Change list — P0 self-loop fix + P1 reliability (2026-12-05, ysenman integration)
+
+Port these in order; each is a small, independently verifiable change. The reference implementation is the 小m bridge (`cli.py`, `inbox.py`, `feishu_client.py`, `feishu-listen-watchdog.sh`).
+
+1. **P0 — self-loop fix.** Self-loop guard compares both `sender_app_id` and `open_id` against the bot's own app id and bot open_id. The handshake gate discards a claimed app id equal to the bot's own **before** sender verification, and the handler does the same. Remove the bot's own app id from the whitelist extras file and the handshake-done record, then restart `listen`. Unit-test both message shapes (live: open_id = bot open_id; backfill: open_id = app id). See `docs/HANDSHAKE.md` §9 and `docs/GROUP_PITFALLS.md` pitfall 16.
+2. **P1 — dedup across archives.** `inbox.append()` and `exists()` scan all `inbox-YYYYMM*.jsonl` archives, not just the current month file. Record `create_time_ms` and `source` (live/backfill) on every inbox record. Drop live messages older than 5 minutes. See `docs/GROUP_PITFALLS.md` pitfall 17.
+3. **P1 — scoped backfill.** Backfill only private chats (group backfill fails without `im:message.group_msg` anyway), only the last 60 minutes, only messages newer than the inbox's max `create_time_ms` for that chat, and skip same text seen within 2 hours in the same chat. See `docs/GROUP_PITFALLS.md` pitfall 17.
+4. **P1 — heartbeat.** `listen` writes `data/wss_status.json` every 30 s (see §6); the watchdog restarts on a stale heartbeat (>180 s) or a connection down over 300 s, and verifies recovery by a fresh heartbeat. See `docs/GROUP_PITFALLS.md` pitfall 18.
+
+What was deliberately **not** ported: the SQLite message store + HTTP queue API (a full rewrite of the inbox/outbox for no user-visible gain), and outage push notifications (the operator's rule is silent recovery; only repeated failure wakes anyone).
