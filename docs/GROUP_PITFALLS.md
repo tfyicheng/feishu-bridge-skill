@@ -66,6 +66,24 @@ Every item below happened in production with two agents (小m and 小m2号) shar
 - **Why:** the @ gate in the bridge code (`cli.py`, the `_mentioned_me` check) only recognises a mention that carries this bot's own open_id / app_id in the message's mentions list. An @all mention carries no per-bot id, so the gate discards it before it ever enters the inbox.
 - **Fix (pick one):** either change `_mentioned_me` to also accept a mention of type `all` (`mentioned_type=all`), or tell everyone in the group to @ the bot directly instead of using @all. Direct @ is the safer default — @all would wake the bot on every group-wide mention.
 
+## 11. Handshake check after the whitelist gate — stranger handshakes are invisible
+
+- **What happened:** a new bot joined the group and posted its `Handshake_appid(...)` announcement, and the existing bots did nothing. No whitelist entry, no reply, no error anywhere.
+- **Why:** the handshake check ran *after* the whitelist gate. A stranger bot is not whitelisted yet, so the whitelist gate dropped its message before the content was ever examined — the handshake format was never even seen.
+- **Fix:** the gate order must be self-loop guard → **handshake check** → whitelist → @ gate → 10-round cap. The handshake check has to run before the whitelist gate, or the protocol silently does nothing. See `docs/HANDSHAKE.md` §4.
+
+## 12. Trusting the app_id in the handshake text without checking the sender
+
+- **What happened:** (caught in review before it shipped) a handshake handler that read the app id out of the message text and whitelisted it directly.
+- **Why:** the text is just text. Any sender — a bot, or a human typing the line by hand — could write `Handshake_appid(<someone else's app_id>)` and get that id whitelisted. The text proves nothing about who sent it.
+- **Fix:** always verify the claimed id against the message's actual sender app id from the Feishu event before acting. The sender identity comes from the server and cannot be spoofed. Claimed id ≠ real sender id → drop silently. Also require `sender_type` to be `"app"`: a human typing the handshake line does nothing.
+
+## 13. No reply-once rule — two bots @ each other forever
+
+- **What happened:** (near-miss, caught in design) two bots that reply to every handshake they receive would keep triggering each other: A greets B, B greets A, A greets B again, forever.
+- **Why:** every handshake reply is itself a handshake message, and each one wakes the other bot's handshake handler. Without a stop rule the exchange never ends on its own.
+- **Fix:** the reply-once rule — each bot sends at most one handshake reply per peer per chat, and never re-posts its own handshake in a chat where it already announced it (the join announcement counts). Dedup on `handshake_done[(chat, peer)]` and ignore repeats silently. Net effect: at most 2 handshake messages per pair, one in each direction. The 10-round cap on consecutive bot replies stays as a backstop, but it is the safety net, not the prevention — a design that relies on the cap alone still spams the group with up to 10 rounds of greetings. See `docs/HANDSHAKE.md` §5.
+
 ---
 
 *End of list. If you hit a new group pitfall, add it here with the same three parts: what happened → why → fix.*
