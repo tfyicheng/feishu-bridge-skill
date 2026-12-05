@@ -46,7 +46,7 @@ If the handshake check runs after the whitelist gate, stranger handshakes are in
 A message is a handshake if **all** of these hold:
 
 1. The message text is exactly `Handshake_appid(<app_id>)` (surrounding whitespace allowed).
-2. `sender_type` is `"app"` — the sender is a bot, not a human. A human typing the same line does nothing.
+2. `sender_type` is a bot — the sender is a bot, not a human. A human typing the same line does nothing. Note the value to check: the Feishu docs say this is `"app"`, and the get-message API does return `"app"` — but the live `im.message.receive_v1` event actually delivers `"bot"` for bot senders (verified in production 2026-12-05, when a gate that only accepted `"app"` silently dropped a real handshake). Accept both `"app"` and `"bot"` in the gate; the real security check is step 3 (sender verification via get-message), not this string.
 3. **Sender verification:** the app id claimed inside the parentheses **equals the message's actual sender app id from the Feishu event.** The sender identity comes from the server and cannot be spoofed. If the claimed id and the real sender id differ, drop the message silently — it is a spoof attempt, not a handshake.
 
 A message that fails any of these is not a handshake and continues down the normal gate (where a stranger's message is dropped by the whitelist as usual).
