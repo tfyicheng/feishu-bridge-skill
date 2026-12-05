@@ -60,11 +60,13 @@ Every item below happened in production with two agents (小m and 小m2号) shar
 - **Why:** the prompt was written for private chat only; the group section was never added.
 - **Fix:** the skill must ship a group paragraph with the worker prompt. It is in `docs/worker-prompt-group.md` — add it to the duty-worker's prompt before enabling any group.
 
-## 10. @所有人收不到 — the @ gate drops @all mentions
+## 10. @所有人收不到 — the @ gate drops @all mentions, and Feishu may not deliver them at all
 
 - **What happened:** a user @-mentioned everyone (`@所有人`) in the group expecting the bot to react. The bot never saw the message at all — it did not even reach the inbox.
-- **Why:** the @ gate in the bridge code (`cli.py`, the `_mentioned_me` check) only recognises a mention that carries this bot's own open_id / app_id in the message's mentions list. An @all mention carries no per-bot id, so the gate discards it before it ever enters the inbox.
-- **Fix (pick one):** either change `_mentioned_me` to also accept a mention of type `all` (`mentioned_type=all`), or tell everyone in the group to @ the bot directly instead of using @all. Direct @ is the safer default — @all would wake the bot on every group-wide mention.
+- **Why — two layers, check both:**
+  1. **Gate layer (fixable in code):** the @ gate in the bridge code (`cli.py`, the `_mentioned_me` check) only recognised a mention that carries this bot's own open_id / app_id in the message's mentions list. An @all mention carries `mentioned_type=all` and no per-bot id, so the gate discards it before it ever enters the inbox.
+  2. **Delivery layer (not fixable in code, still unverified):** even after the gate fix, no @all message has ever reached 小m's inbox — zero messages with `mentioned_type=all` in `data/inbox.jsonl`, and all 9 user messages the @ gate dropped (checked afterwards via `get-message`) turned out to be @-only-the-other-bot, not @all. So either no @all was tried after the fix, or Feishu never pushes `im.message.receive_v1` for a group @all at all — an @all may not count as mentioning the bot at the event-delivery level. No code change can fix a message that never arrives.
+- **Fix (all bots, in order):** (a) change `_mentioned_me` to also accept a mention of type `all` (`mentioned_type=all`) — 小m's bridge did this 2026-12-05 and the running process carries it; (b) prove it with a live test: have the user send one `@所有人` in the group and check each bot's inbox/log for it. If it arrives, the gate fix was the whole story. If it never arrives in any bot's log, treat @all as undeliverable and tell everyone to @ the bot directly. (c) Until a live @all test passes, direct @ is the only reliable way — @all would also wake the bot on every group-wide mention, so keep `group_require_mention` on and do not loosen the gate further.
 
 ## 11. Handshake check after the whitelist gate — stranger handshakes are invisible
 
@@ -76,7 +78,7 @@ Every item below happened in production with two agents (小m and 小m2号) shar
 
 - **What happened:** (caught in review before it shipped) a handshake handler that read the app id out of the message text and whitelisted it directly.
 - **Why:** the text is just text. Any sender — a bot, or a human typing the line by hand — could write `Handshake_appid(<someone else's app_id>)` and get that id whitelisted. The text proves nothing about who sent it.
-- **Fix:** always verify the claimed id against the message's actual sender app id from the Feishu event before acting. The sender identity comes from the server and cannot be spoofed. Claimed id ≠ real sender id → drop silently. Also require `sender_type` to be `"app"`: a human typing the handshake line does nothing.
+- **Fix:** always verify the claimed id against the message's actual sender app id from `get-message` before acting — live events (`im.message.receive_v1`) carry no sender app id field, so the event alone cannot prove who sent it (see pitfall 14). The sender identity comes from the server and cannot be spoofed. Claimed id ≠ real sender id → drop silently. Also require the sender to be a bot — `sender_type` `"app"` or `"bot"` (live events report `"bot"`, `get-message` reports `"app"`; accept both): a human typing the handshake line does nothing.
 
 ## 13. No reply-once rule — two bots @ each other forever
 
