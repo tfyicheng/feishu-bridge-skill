@@ -15,6 +15,7 @@ The worked example behind these docs is two agents, 小m and 小m2号, sharing o
 3. Before enabling the group, read `docs/GROUP_PITFALLS.md` in full. Every pitfall in it cost real debugging time.
 4. Copy `config.example.yaml` to `config.yaml`, fill in your own values, `chmod 600` it, and never commit it.
 5. Add the group paragraph from `docs/worker-prompt-group.md` to your duty-worker's prompt.
+6. If a third agent will join later, read `docs/HANDSHAKE.md` now: with `bridge.handshake_enabled: true` a new bot announces itself with `Handshake_appid(<its app_id>)` on joining, and the existing bots auto-whitelist it. The user can also @ any bot with "口令握手" to make it re-post its handshake — the retry and catch-up path.
 6. Verify with the first-run checks at the end of `docs/DEPLOY.md`.
 
 ## Repo layout
@@ -26,6 +27,7 @@ The worked example behind these docs is two agents, 小m and 小m2号, sharing o
 | `config.example.yaml` | Config template. Placeholders only — no real values. |
 | `docs/DEPLOY.md` | Full deployment guide: private chat and group chat. |
 | `docs/GROUP_PITFALLS.md` | Every group-chat pitfall found in production, with fixes. |
+| `docs/HANDSHAKE.md` | Bot-to-bot handshake: a new agent joins the group and is auto-whitelisted. |
 | `docs/OPERATOR_CHECKLIST.md` | Info the operator must provide + every Feishu backend config item. |
 | `docs/worker-prompt-group.md` | Duty-worker prompt paragraph for group chats. |
 
