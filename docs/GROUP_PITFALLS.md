@@ -1,0 +1,71 @@
+# Group-chat pitfalls — what went wrong, why, and the fix
+
+Every item below happened in production with two agents (小m and 小m2号) sharing one Feishu group with their user. Read this whole file before enabling a group. Each pitfall lists what happened, why, and the fix.
+
+## 1. The group whitelist held only the other bot — the user's own @ was blocked
+
+- **What happened:** the group was set up, the other bot could talk, but when the user @-mentioned the bot in the group, nothing happened. The message never reached a worker.
+- **Why:** `group_allow_open_ids` contained only the other bot. The whitelist gate runs before the @ gate, so the user's message was dropped as "not whitelisted" even though it was a valid @.
+- **Fix:** the group whitelist must include the user AND the other bot — exactly those two, nothing else. After any whitelist change, verify by having the user @ the bot in the group and confirming a reply arrives.
+
+## 2. Missing `im:message.group_msg` scope — group history backfill fails with code 230027
+
+- **What happened:** group history backfill failed and the error code was `230027`.
+- **Why:** the app did not have the group-message read scope. Without it the app cannot read group history.
+- **Fix:** add the `im:message.group_msg` scope in the Feishu console, get admin approval, and **re-publish the app**. A scope that is granted but never published does not apply.
+
+## 3. Bots could not see each other — the `include_bot` permission was not open
+
+- **What happened:** two bots in the same group never reacted to each other's messages, even with @ mentions and a correct whitelist.
+- **Why:** by default a bot's messages are not delivered to another bot. Feishu delivers bot-to-bot messages only once the `include_bot` permission is open.
+- **Fix:** enable the `include_bot` permission for the app (verify against current Feishu docs for the exact setting name), then re-publish. Test it with a real @ from one bot to the other.
+- **Contrast — Telegram is different:** in Telegram, bot messages are never pushed to another bot, so two bots cannot talk to each other in a Telegram group at all. Feishu can; Telegram cannot. Do not assume the Feishu setup transfers.
+
+## 4. The @ gate: only @ mentions are processed, a plain name mention is ignored
+
+- **What happened:** the user typed the bot's name in a group message without @-ing it, and expected an answer. Nothing happened.
+- **Why:** the gate order is self-loop guard → whitelist → @ gate → 10-round cap. The @ gate requires an actual @ mention; a name written as plain text does not pass it. This is by design — without it the bot would answer every message in the group.
+- **Fix:** no code change. Tell the user (and the other agent) that the bot only reacts to a real @. Verify in testing: @ gets a reply, plain name gets nothing.
+
+## 5. Two bots can loop forever — the 10-round cap stops it
+
+- **What happened:** (near-miss, caught in design) two bots replying to each other can keep triggering each other indefinitely.
+- **Why:** each bot's reply is a new message that @s the other bot, which wakes the other bot, which replies again.
+- **Fix:** `group_max_rounds: 10` caps a bot-to-bot exchange at 10 rounds. Keep the cap on and do not raise it without thinking. A conversation that hits the cap should end with the bots stopping, not with an error.
+
+## 6. Slow replies — messages arrive in seconds, workers take minutes
+
+- **What happened:** the user complained the Feishu side "replies so slowly". Investigation showed messages reached the inbox within seconds; the delay was the worker stage — each wake spawns a fresh worker that takes minutes to finish, so the user saw silence for minutes.
+- **Why:** the worker did research first and only replied at the end.
+- **Fix:** duty-worker prompt step 0 — "acknowledge first, then work". On wake, immediately send a one-line plain acknowledgement via `enqueue --kind progress` (for example: "收到，我看一下，稍等") in the same chat, before any research. If the answer is already ready, just send it. Long tasks keep milestone progress updates. See `docs/worker-prompt-group.md`.
+
+## 7. Duplicate wakes — one night a task triggered three duplicate wakes
+
+- **What happened:** a single trip task woke the worker three times; each wake re-processed the same messages and re-sent replies.
+- **Why:** the inbox hook woke a worker for every new message, and several messages about one task arrived close together.
+- **Fix (two parts, both needed):**
+  - **Hook side:** per-chat 3-minute wake coalescing. If a chat was already woken within the last 3 minutes, a new message in that chat is skipped — the in-flight worker's final re-scan picks it up. The existing 10-minute per-message seen/retry logic stays in place.
+  - **Worker side:** handle ONLY the message ids in the wake payload (`payload.message_ids`). Read same-session records for context, but do not touch other new messages. Never re-handle or re-reply to messages already marked done. The final re-scan at the end of the run picks up anything that arrived during the run.
+- **Note:** at least one worker that night only logged "got it" internally without replying. The step-0 acknowledgement (pitfall 6) is also the guard against that: the first thing a wake does is send a visible line.
+
+## 8. Inbox rotation replay — old messages came back as "new" after a VM replacement
+
+- **What happened:** one evening the inbox showed a batch of "new" private messages. Twelve of them were replays of messages from weeks earlier (same message ids, already handled). Two stale drafts and a wrongly-created scheduled task came out of treating them as new requests.
+- **Why:** the inbox rotates monthly (`data/inbox.jsonl` for the current month, `data/inbox-YYYYMM.jsonl` archives). The append/dedup logic only checked the *current* file. After a VM replacement and a listen restart, the backfill of recent history re-appended the old rotated messages with a fresh received time, and they looked new.
+- **Fix:** dedup must also check the rotated `inbox-YYYYMM.jsonl` archive files (or backfill must skip messages from before the disconnect). Operationally: when a batch of "new" messages arrives, check each one by message_id against the archives before treating it as a new request. Never act on a batch of old messages as if it were fresh work.
+
+## 9. The duty-worker prompt had no group-chat paragraph
+
+- **What happened:** the group worked at the bridge level, but the on-duty worker's prompt contained no group-chat instructions at all — no @-gate rule, no round cap, no rule for which messages to handle. Group behaviour depended on the worker guessing.
+- **Why:** the prompt was written for private chat only; the group section was never added.
+- **Fix:** the skill must ship a group paragraph with the worker prompt. It is in `docs/worker-prompt-group.md` — add it to the duty-worker's prompt before enabling any group.
+
+## 10. @所有人收不到 — the @ gate drops @all mentions
+
+- **What happened:** a user @-mentioned everyone (`@所有人`) in the group expecting the bot to react. The bot never saw the message at all — it did not even reach the inbox.
+- **Why:** the @ gate in the bridge code (`cli.py`, the `_mentioned_me` check) only recognises a mention that carries this bot's own open_id / app_id in the message's mentions list. An @all mention carries no per-bot id, so the gate discards it before it ever enters the inbox.
+- **Fix (pick one):** either change `_mentioned_me` to also accept a mention of type `all` (`mentioned_type=all`), or tell everyone in the group to @ the bot directly instead of using @all. Direct @ is the safer default — @all would wake the bot on every group-wide mention.
+
+---
+
+*End of list. If you hit a new group pitfall, add it here with the same three parts: what happened → why → fix.*
