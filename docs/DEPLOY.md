@@ -50,6 +50,7 @@ Copy `config.example.yaml` to `config.yaml` in the bridge directory and fill in 
 - `group_require_mention: true` — the @ gate. Keep it on.
 - `bot_open_id` — your own bot's open_id, as seen by your own app.
 - `group_max_rounds: 10` — caps a bot-to-bot exchange at 10 rounds.
+- `bridge.handshake_enabled: true` — enables the bot-to-bot handshake (`docs/HANDSHAKE.md`): a new bot announces itself with `Handshake_appid(<its app_id>)` on joining and is auto-whitelisted. Turn it on when the group will grow past two bots; the duty worker also needs the handshake paragraph in `docs/worker-prompt-group.md` §8 so it answers a user @ with "口令握手".
 
 Then:
 
@@ -91,8 +92,8 @@ If either patch is missing after a re-clone, the symptom is listen connecting bu
 2. Confirm `im:message.group_msg` scope is granted, approved, and the app re-published (pitfall 2).
 3. Confirm the `include_bot` permission is open (pitfall 3).
 4. Set `group_allow_open_ids` to the user AND the other bot. Verify the user can @ the bot and get a reply (pitfall 1).
-5. Confirm the gate order works: self-loop guard → whitelist → @ gate → 10-round cap. Note: `@所有人` does **not** pass the @ gate — it carries no bot id, so the message is dropped before it reaches the inbox. Either patch the gate to accept `mentioned_type=all` or have everyone @ the bot directly (see `docs/GROUP_PITFALLS.md` pitfall 10).
-6. Add the group paragraph from `docs/worker-prompt-group.md` to the duty-worker's prompt.
+5. Confirm the gate order works: self-loop guard → **handshake check** → whitelist → @ gate → 10-round cap. The handshake check must run before the whitelist gate — otherwise a stranger bot's handshake is dropped before its content is ever seen (see `docs/HANDSHAKE.md` §4 and `docs/GROUP_PITFALLS.md` pitfall 11). Note: `@所有人` does **not** pass the @ gate — it carries no bot id, so the message is dropped before it reaches the inbox. Either patch the gate to accept `mentioned_type=all` or have everyone @ the bot directly (see `docs/GROUP_PITFALLS.md` pitfall 10).
+6. Add the group paragraph from `docs/worker-prompt-group.md` to the duty-worker's prompt — including §8 (handshake) if `bridge.handshake_enabled` is on.
 7. Read `docs/GROUP_PITFALLS.md` in full before calling the group done.
 
 ## 8. First-run verification checklist
@@ -102,6 +103,7 @@ If either patch is missing after a re-clone, the symptom is listen connecting bu
 - [ ] The other bot @s this bot in the group and gets a reply (bot-to-bot path works).
 - [ ] A 10+ round bot-to-bot exchange stops at the cap instead of looping.
 - [ ] The first reply to any wake is a one-line acknowledgement within seconds, even for long tasks.
+- [ ] Handshake (if enabled): a new bot posts `Handshake_appid(<its app_id>)` on joining and is auto-whitelisted with a group notice; the user @s an existing bot with "口令握手" and it re-posts its handshake; no bot posts more than one handshake per peer per chat.
 - [ ] No duplicate replies to a single message.
 - [ ] `config.yaml` is `chmod 600` and not in git.
 
