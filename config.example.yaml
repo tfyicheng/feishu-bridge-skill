@@ -25,3 +25,8 @@ bot_open_id: "<YOUR_BOT_OPEN_ID>"
 
 # Cap on bot-to-bot reply rounds in a group. Prevents two bots looping forever.
 group_max_rounds: 10
+
+# Bot-to-bot handshake: a new bot announces itself with
+# Handshake_appid(<its app_id>) and is auto-whitelisted (see docs/HANDSHAKE.md).
+# The handshake check must run BEFORE the whitelist gate in the bridge code.
+bridge.handshake_enabled: true
