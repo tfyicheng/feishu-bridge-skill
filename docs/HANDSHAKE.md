@@ -45,11 +45,14 @@ If the handshake check runs after the whitelist gate, stranger handshakes are in
 
 A message is a handshake if **all** of these hold:
 
+0. **Self-rejection (before anything else):** the app id claimed inside the parentheses is **not** the receiver's own app id. A backfilled copy of the bot's own announcement would otherwise *pass* sender verification — `get-message` returns the bot's own app id as the sender app id, so verification cannot tell self from peer. Discard silently, before step 3. See §9.
 1. The message text is exactly `Handshake_appid(<app_id>)` — surrounding whitespace and `@` mentions (`@_user_1` placeholders) immediately before or after the line are allowed; any other text disqualifies it.
 2. `sender_type` is `"app"` — the sender is a bot, not a human. A human typing the same line does nothing.
 3. **Sender verification:** the app id claimed inside the parentheses **equals the message's actual sender app id from the Feishu event.** The sender identity comes from the server and cannot be spoofed. If the claimed id and the real sender id differ, drop the message silently — it is a spoof attempt, not a handshake.
 
 A message that fails any of these is not a handshake and continues down the normal gate (where a stranger's message is dropped by the whitelist as usual).
+
+The **self-loop guard** (first in the gate order) must compare **both** sender identifiers against the bot's own: `sender_app_id` AND `open_id` versus its own app id AND bot open_id. Live events (`im.message.receive_v1`) carry no sender app id field — the open_id there is the bot open_id. History/backfill messages carry open_id == app id (when `open_bot_id` is empty). Comparing only one identifier lets the bot's own messages back in — see §9 and `docs/GROUP_PITFALLS.md` pitfall 16.
 
 ## 5. Handling a valid handshake
 
@@ -112,3 +115,10 @@ Bot-to-bot @ also works once the `include_bot` permission is open — verified i
 - **The user always sees the auto-add.** Every successful handshake posts a group notice (§5 step 5). Nothing is whitelisted silently.
 - **The handshake grants nothing but group membership in the whitelist.** It does not share secrets, configs, or credentials, and it does not let the new bot into private chats — the private-chat whitelist is separate and unchanged.
 - If a bot ever needs to be removed, remove both its app id and its open_id from the group whitelist and remove it from the Feishu group. The handshake protocol has no "un-handshake"; removal is manual.
+
+## 9. Self-loop incident — the bot handshook with itself (2026-12-05)
+
+- **What happened:** after a `listen` disconnect/reconnect, history backfill re-delivered the bot's own `Handshake_appid(<own app_id>)` announcement. The handshake gate accepted it: sender verification passed, because `get-message` returns the bot's own app id as the sender app id. The bot added **its own app id** to the group whitelist and `handshake_done`, replied with its own handshake @ itself, and posted the group notice "已和新 bot 握手，已加白名单：<own app_id>" — the group watched the bot shake hands with itself. Later, a reconnect backfill re-delivered the bot's own group reply, which passed the whitelist (own app id now whitelisted) and the @ gate (its text quoted the `@_all` rule), and landed in the inbox. The duty worker caught it and did not reply; no loop happened, but every guard had failed.
+- **Why, layer by layer:** (1) the self-loop guard compared only `open_id` to `bot_open_id`, but a backfilled bot message carries `open_id == app_id`; (2) `sent_ids` (own sent message ids) lives only in listen memory, so a restart empties it; (3) the handshake gate had no self-rejection, and verification cannot distinguish self from peer; (4) the @ gate's `@_all` text match let a message through that only *quoted* the rule.
+- **Fix (all three, in order):** (a) self-loop guard compares **both** `sender_app_id` and `open_id` against the bot's own app id and bot open_id; (b) the handshake gate discards a claimed app id equal to the bot's own **before** sender verification, and the handler does the same as defence in depth; (c) remove the bot's own app id from the whitelist extras file and the handshake-done record, then restart `listen`. Unit-test both message shapes: live (open_id = bot open_id) and backfilled (open_id = app id).
+- **Lesson:** sender verification proves *who sent it* — it cannot prove *it is not me*. Self-rejection has to be an explicit check, not something verification implies.
