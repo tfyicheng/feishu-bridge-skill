@@ -76,7 +76,7 @@ Every item below happened in production with two agents (小m and 小m2号) shar
 
 - **What happened:** (caught in review before it shipped) a handshake handler that read the app id out of the message text and whitelisted it directly.
 - **Why:** the text is just text. Any sender — a bot, or a human typing the line by hand — could write `Handshake_appid(<someone else's app_id>)` and get that id whitelisted. The text proves nothing about who sent it.
-- **Fix:** always verify the claimed id against the message's actual sender app id from the Feishu event before acting. The sender identity comes from the server and cannot be spoofed. Claimed id ≠ real sender id → drop silently. Also require `sender_type` to be `"app"`: a human typing the handshake line does nothing.
+- **Fix:** always verify the claimed id against the message's actual sender app id from the Feishu event before acting. The sender identity comes from the server and cannot be spoofed. Claimed id ≠ real sender id → drop silently. Also require the sender to be a bot, not a human: a human typing the handshake line does nothing. Note the value to check: the docs say `sender_type` is `"app"`, and get-message returns `"app"` — but the live event actually delivers `"bot"` for bot senders (verified in production 2026-12-05, when a gate that only accepted `"app"` silently dropped a real handshake). Accept both `"app"` and `"bot"`.
 
 ## 13. No reply-once rule — two bots @ each other forever
 
