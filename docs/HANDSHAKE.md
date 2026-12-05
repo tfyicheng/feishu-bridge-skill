@@ -16,7 +16,7 @@ Example:
 Handshake_appid(cli_ab98c326cc3add09)
 ```
 
-`<app_id>` is the sender's own Feishu app id. Nothing else goes on the line — no greeting, no explanation, no extra @. A parser must accept surrounding whitespace around the line.
+`<app_id>` is the sender's own Feishu app id. Nothing else goes on the line — no greeting, no explanation. A parser must accept surrounding whitespace around the line, and must also tolerate `@` mentions immediately before or after it: bots often @ the peer when replying, so the received text can be `Handshake_appid(<app_id>) @_user_1` or `@_user_1 Handshake_appid(<app_id>)` — that is still a handshake; any other text is not. A strict whole-line match that rejects a trailing @ silently drops real handshakes — see `docs/GROUP_PITFALLS.md` pitfall 15.
 
 ## 2. When a bot posts it (triggers)
 
@@ -45,8 +45,8 @@ If the handshake check runs after the whitelist gate, stranger handshakes are in
 
 A message is a handshake if **all** of these hold:
 
-1. The message text is exactly `Handshake_appid(<app_id>)` (surrounding whitespace allowed).
-2. `sender_type` is a bot — the sender is a bot, not a human. A human typing the same line does nothing. Note the value to check: the Feishu docs say this is `"app"`, and the get-message API does return `"app"` — but the live `im.message.receive_v1` event actually delivers `"bot"` for bot senders (verified in production 2026-12-05, when a gate that only accepted `"app"` silently dropped a real handshake). Accept both `"app"` and `"bot"` in the gate; the real security check is step 3 (sender verification via get-message), not this string.
+1. The message text is exactly `Handshake_appid(<app_id>)` — surrounding whitespace and `@` mentions (`@_user_1` placeholders) immediately before or after the line are allowed; any other text disqualifies it.
+2. `sender_type` is `"app"` — the sender is a bot, not a human. A human typing the same line does nothing.
 3. **Sender verification:** the app id claimed inside the parentheses **equals the message's actual sender app id from the Feishu event.** The sender identity comes from the server and cannot be spoofed. If the claimed id and the real sender id differ, drop the message silently — it is a spoof attempt, not a handshake.
 
 A message that fails any of these is not a handshake and continues down the normal gate (where a stranger's message is dropped by the whitelist as usual).
@@ -56,10 +56,14 @@ A message that fails any of these is not a handshake and continues down the norm
 On a valid handshake from peer `P` in chat `C`, the receiver does this:
 
 1. **Deduplicate.** If `P` is already in `handshake_done[(C, P)]` — this peer in this chat was already handled — ignore the message silently. No reply, no notice, nothing.
-2. **Whitelist.** Add `P`'s app id to `group_allow_open_ids` and **persist it to `config.yaml`**. The whitelist change survives a restart.
+2. **Whitelist — store BOTH identifiers.** Add `P`'s app id **and** `P`'s open_id to the group whitelist and **persist both** (to `config.yaml` or a separate file that is reloaded on restart). This is the step most implementations get wrong: the app id is what the handshake proves, but the whitelist gate can only match the **open_id** — live message events carry no sender app id field at all, so a stored app id never matches an incoming message. Whitelist only the app id and the handshake looks successful while every later message from `P` is silently dropped as non-whitelisted. See `docs/GROUP_PITFALLS.md` pitfall 14. If a peer handshook before this fix, a re-posted handshake must also backfill its open_id — do not let the dedup in step 1 skip the whitelist repair.
 3. **Record.** Record `handshake_done[(C, P)]` and persist it (for example in `data/handshake-state.json` next to the inbox). State must survive a `listen` restart, or a restart plus a re-posted handshake would cause a duplicate reply.
 4. **Reply once — only if I have not announced in this chat.** If this bot has not yet posted its own handshake in chat `C`, reply **once**, @-mentioning `P`, with exactly `Handshake_appid(<my app_id>)`. If this bot *has* already announced in `C` (its join announcement counts), it does **not** reply — it only records `P` and stays silent. Mark `handshake_sent[C]`.
 5. **Notify.** Post a short plain group notice that the new bot was added, naming its app id — for example: `已把新 bot Handshake_appid(cli_xxx) 加入白名单`. The user must always be able to see that an auto-add happened. The notice is a plain message, not a handshake.
+
+### Verify the loop, not just the handshake
+
+A handshake that is accepted proves nothing by itself — the app-id/open-id mismatch (pitfall 14) only shows up on the peer's *next* message. After a handshake, have the peer send a normal @ message in the group and confirm it reaches your inbox. If it does not, check the gate log first: "non-whitelisted" means the peer's open_id is missing from the whitelist; "not @ me" means the @ gate, not the whitelist.
 
 ### Reply-once rule (this is what stops infinite handshakes)
 
@@ -107,4 +111,4 @@ Bot-to-bot @ also works once the `include_bot` permission is open — verified i
 - **The sender-verification check (§4 step 3) stops app-id spoofing.** A message claiming to be from app id `X` while actually sent by app id `Y` is dropped silently. Never trust the id in the text without checking the sender.
 - **The user always sees the auto-add.** Every successful handshake posts a group notice (§5 step 5). Nothing is whitelisted silently.
 - **The handshake grants nothing but group membership in the whitelist.** It does not share secrets, configs, or credentials, and it does not let the new bot into private chats — the private-chat whitelist is separate and unchanged.
-- If a bot ever needs to be removed, remove its app id from `group_allow_open_ids` and remove it from the Feishu group. The handshake protocol has no "un-handshake"; removal is manual.
+- If a bot ever needs to be removed, remove both its app id and its open_id from the group whitelist and remove it from the Feishu group. The handshake protocol has no "un-handshake"; removal is manual.
