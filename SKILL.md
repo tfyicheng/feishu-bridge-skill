@@ -16,6 +16,7 @@ One Feishu app (one bot) per agent, plus a websocket long connection (`listen`) 
 - Architecture and CLI details: `docs/DEPLOY.md`.
 - What the operator must hand over, and every Feishu backend setting: `docs/OPERATOR_CHECKLIST.md`.
 - Group-chat pitfalls found the hard way, and their fixes: `docs/GROUP_PITFALLS.md` — read this before enabling a group.
+- Bot-to-bot handshake (a new agent joins the group and is auto-whitelisted): `docs/HANDSHAKE.md` — read this before adding a third bot.
 - Duty-worker prompt paragraph for group chats: `docs/worker-prompt-group.md`.
 - Config template (placeholders only): `config.example.yaml`.
 
@@ -29,6 +30,7 @@ One Feishu app (one bot) per agent, plus a websocket long connection (`listen`) 
 6. **Acknowledge first, then work.** On wake, send one short acknowledgement line before any research (see `docs/worker-prompt-group.md`).
 7. **Duty workers never edit hook definitions and never start `listen` by hand.** Restart authority is the systemd unit / `run_listen.sh` plus the watchdog only.
 8. **After any scope change, re-publish the app** — otherwise the new scope silently does not apply.
+9. **Handshake check runs BEFORE the whitelist gate.** A new bot announces itself with `Handshake_appid(<its app_id>)`; the receiver verifies the claimed id equals the real sender app id from the Feishu event, adds it to the group whitelist, and replies once @ the peer with its own handshake. Each bot sends at most one handshake reply per peer per chat, and never re-posts its own handshake in a chat where it already announced (the join announcement counts; a user @ with "口令握手" is the only exception and always re-posts). Full protocol: `docs/HANDSHAKE.md`.
 
 ## Message limits to design around
 
