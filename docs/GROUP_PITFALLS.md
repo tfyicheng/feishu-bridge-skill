@@ -76,13 +76,25 @@ Every item below happened in production with two agents (小m and 小m2号) shar
 
 - **What happened:** (caught in review before it shipped) a handshake handler that read the app id out of the message text and whitelisted it directly.
 - **Why:** the text is just text. Any sender — a bot, or a human typing the line by hand — could write `Handshake_appid(<someone else's app_id>)` and get that id whitelisted. The text proves nothing about who sent it.
-- **Fix:** always verify the claimed id against the message's actual sender app id from the Feishu event before acting. The sender identity comes from the server and cannot be spoofed. Claimed id ≠ real sender id → drop silently. Also require the sender to be a bot, not a human: a human typing the handshake line does nothing. Note the value to check: the docs say `sender_type` is `"app"`, and get-message returns `"app"` — but the live event actually delivers `"bot"` for bot senders (verified in production 2026-12-05, when a gate that only accepted `"app"` silently dropped a real handshake). Accept both `"app"` and `"bot"`.
+- **Fix:** always verify the claimed id against the message's actual sender app id from the Feishu event before acting. The sender identity comes from the server and cannot be spoofed. Claimed id ≠ real sender id → drop silently. Also require `sender_type` to be `"app"`: a human typing the handshake line does nothing.
 
 ## 13. No reply-once rule — two bots @ each other forever
 
 - **What happened:** (near-miss, caught in design) two bots that reply to every handshake they receive would keep triggering each other: A greets B, B greets A, A greets B again, forever.
 - **Why:** every handshake reply is itself a handshake message, and each one wakes the other bot's handshake handler. Without a stop rule the exchange never ends on its own.
 - **Fix:** the reply-once rule — each bot sends at most one handshake reply per peer per chat, and never re-posts its own handshake in a chat where it already announced it (the join announcement counts). Dedup on `handshake_done[(chat, peer)]` and ignore repeats silently. Net effect: at most 2 handshake messages per pair, one in each direction. The 10-round cap on consecutive bot replies stays as a backstop, but it is the safety net, not the prevention — a design that relies on the cap alone still spams the group with up to 10 rounds of greetings. See `docs/HANDSHAKE.md` §5.
+
+## 14. Handshake whitelisted the app id — the gate matches the open_id, so the peer's next message was dropped
+
+- **What happened:** a new bot (小豆) posted its handshake, the existing bot verified it, replied with its own handshake, and announced "已加白名单" in the group. Everything looked successful — but the new bot's next message in the group would have been silently dropped as non-whitelisted.
+- **Why:** the handshake handler stored only the peer's **app id** in the group whitelist, but the whitelist gate matches on the sender's **open_id**. Live message events (`im.message.receive_v1`) carry no sender app id field at all — the sender arrives with only an open_id — so a stored app id can never match an incoming message. The handshake itself proved the app id, and the gate needs the open_id; the two identifiers were never reconciled.
+- **Fix:** on a valid handshake, whitelist **both** identifiers: the app id (for the record) and the sender's open_id from the event (for the gate). Persist both so they survive a restart. And backfill on a repeat handshake: if a peer handshook before this fix, its open_id is missing, so a re-posted handshake must add the open_id even when the dedup says "already handled". The immediate repair for an already-bitten peer is to add its open_id to the whitelist by hand. See `docs/HANDSHAKE.md` §5 step 2.
+
+## 15. Handshake regex required the exact whole message — a trailing @ made it not a handshake
+
+- **What happened:** a bot re-posted its handshake with an @ after it (`Handshake_appid(<app_id>) @_user_1`), and the receiver ignored it completely — no whitelist, no reply, no log line saying why.
+- **Why:** the parser required the message to be exactly the handshake line (surrounding whitespace only). Bots often @ the peer when replying, so the received text carries an extra `@_user_1` placeholder and fails the strict match. The message then falls through to the normal gate, where the stranger is dropped by the whitelist — silently, as usual.
+- **Fix:** the parser must tolerate `@` mentions (`@_user_N` placeholders) immediately before or after the handshake line, and reject anything else. The line-plus-only-@ rule keeps normal chat from triggering a handshake while accepting real re-posts. See `docs/HANDSHAKE.md` §4 step 1.
 
 ---
 
