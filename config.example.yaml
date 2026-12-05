@@ -1,0 +1,27 @@
+# Feishu bridge config — TEMPLATE ONLY
+# Copy to config.yaml, fill in YOUR OWN values, then: chmod 600 config.yaml
+# config.yaml must be gitignored. NEVER commit real app_secret / tokens / open_ids.
+
+# Your own Feishu app (create it in the Feishu open-platform console).
+app_id: "<YOUR_APP_ID>"
+app_secret: "<YOUR_APP_SECRET>"
+
+# Private-chat whitelist: the user's open_id AS SEEN BY YOUR APP.
+# (The same user has a different open_id under a different app — do not copy from another agent.)
+allow_open_ids:
+  - "<USER_OPEN_ID>"
+
+# Group-chat whitelist: the user AND the other bot.
+# (Match the other bot by its app_id; verify entries against real incoming-message logs.)
+group_allow_open_ids:
+  - "<USER_OPEN_ID>"
+  - "<OTHER_BOT_APP_ID>"
+
+# The @ gate: only messages that @ this bot are processed in a group. Keep true.
+group_require_mention: true
+
+# Your own bot's open_id, as seen by your own app.
+bot_open_id: "<YOUR_BOT_OPEN_ID>"
+
+# Cap on bot-to-bot reply rounds in a group. Prevents two bots looping forever.
+group_max_rounds: 10
