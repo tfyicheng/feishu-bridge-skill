@@ -100,6 +100,24 @@ Every item below happened in production with two agents (小m and 小m2号) shar
 - **Why:** the parser required the message to be exactly the handshake line (surrounding whitespace only). Bots often @ the peer when replying, so the received text carries an extra `@_user_1` placeholder and fails the strict match. The message then falls through to the normal gate, where the stranger is dropped by the whitelist — silently, as usual.
 - **Fix:** the parser must tolerate `@` mentions (`@_user_N` placeholders) immediately before or after the handshake line, and reject anything else. The line-plus-only-@ rule keeps normal chat from triggering a handshake while accepting real re-posts. See `docs/HANDSHAKE.md` §4 step 1.
 
+## 16. Self-loop — the bot handshook with itself
+
+- **What happened:** after a `listen` disconnect/reconnect, history backfill re-delivered the bot's own `Handshake_appid(<own app_id>)` announcement. The handshake gate accepted it and the bot added its own app id to the group whitelist and `handshake_done`, replied with its own handshake @ itself, and posted the group notice "已和新 bot 握手，已加白名单：<own app_id>". Later a reconnect backfill re-delivered the bot's own group reply, which passed the whitelist (own app id now whitelisted) and the @ gate (its text quoted the `@_all` rule), and landed in the inbox. The duty worker caught it and did not reply; no loop happened.
+- **Why:** (1) the self-loop guard compared only `open_id` to `bot_open_id`, but a backfilled bot message carries `open_id == app_id` (when `open_bot_id` is empty, the history API's sender id is the app id); (2) `sent_ids` lives only in listen memory, so a restart empties it; (3) the handshake gate had no self-rejection, and `get-message` verification cannot distinguish self from peer — it returns the bot's own app id as the sender app id; (4) the @ gate's `@_all` text match let through a message that only *quoted* the rule.
+- **Fix:** (a) self-loop guard compares **both** `sender_app_id` and `open_id` against the bot's own app id and bot open_id; (b) the handshake gate discards a claimed app id equal to the bot's own **before** sender verification, and the handler does the same as defence in depth; (c) remove the bot's own app id from the whitelist extras file and the handshake-done record, then restart `listen`. Unit-test both message shapes: live (open_id = bot open_id) and backfilled (open_id = app id). See `docs/HANDSHAKE.md` §9.
+
+## 17. Inbox dedup only checked the current month — restarts replayed old messages as new
+
+- **What happened:** after a VM replacement and `listen` restart, backfill re-appended 12 messages from November as "new" (2026-12-04 evening). The duty worker answered an iPad question that had already been answered in November and drafted a job screening for a request already delivered on 2026-11-22; a screening cron was created from the replay and had to be removed.
+- **Why:** the inbox rotates monthly (`inbox.jsonl` → `inbox-YYYYMM.jsonl`), but `append()` / `exists()` deduped by `message_id` against the **current file only**. After rotation, the November file was invisible to dedup, so re-delivered November messages looked new.
+- **Fix:** dedup must scan **all** archive files (`inbox-YYYYMM*.jsonl`) in the same directory, in both `append()` and the pre-download `exists()` check. In the same change: record `create_time_ms` and `source` (live/backfill) on every inbox record; drop live messages older than 5 minutes (a stale live event is a replay or a delayed delivery, never a new message); scope backfill to private chats only, the last 60 minutes, messages newer than the inbox's max `create_time_ms` for that chat, and skip same text seen within 2 hours in the same chat. Group backfill is skipped anyway — it fails without the `im:message.group_msg` scope.
+
+## 18. Process alive ≠ websocket alive — no heartbeat, no real liveness check
+
+- **What happened:** (2026-12-01) the listen process was alive for ~1.5 hours while polling had fully failed (missing proxy) — no messages arrived, and the watchdog, which only checked the process, reported everything fine.
+- **Why:** the watchdog checked `pgrep` and the systemd unit only. Nothing proved the websocket event loop itself was receiving anything. A process can be alive and its long connection dead.
+- **Fix:** `listen` writes `data/wss_status.json` every 30 s: `connected` (flipped around `start_listening()`), `last_heartbeat`, `last_event_at` (updated on every received event), `last_backfill_at`, `pid`. The watchdog restarts the service when `last_heartbeat` is stale over 180 s, or `connected` stays false over 300 s — and verifies recovery by a **fresh heartbeat**, not just a live process. Recovery stays silent per the operator's rule; only repeated failure wakes anyone. See `docs/DEPLOY.md` §6.
+
 ---
 
 *End of list. If you hit a new group pitfall, add it here with the same three parts: what happened → why → fix.*
