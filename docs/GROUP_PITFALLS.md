@@ -130,6 +130,12 @@ Every item below happened in production with two agents (小m and 小m2号) shar
 - **Why:** uploading and downloading take different scopes. Downloads of user-sent attachments go through the message-resource API, which the already-granted `im:message` covers. Uploads go through the image/file upload APIs, which require `im:resource:upload` or `im:resource`. The scopes list API only shows what was applied for — an absent scope name there does not mean the feature works.
 - **Fix:** open `im:resource` (or `im:resource:upload`) in the console and publish a new version before using image/file sending. The 99991672 error names the missing scope itself — print it and stop, do not retry. The Typing reaction (`typing add`) works without any extra scope — `im:message` covers it (verified live 2026-12-05).
 
+## 21. File upload rejects unknown extensions with 234001 — `file_type` is a closed list
+
+- **What happened:** sending an `.svg` file (2026-12-06, 东北行程地图-7人.svg) failed with 234001 "Invalid request param" — the file never went out. PNG previews were unaffected because they go through the image upload API.
+- **Why:** `classify_file` passed the raw extension (`svg`) as `file_type` to `POST /im/v1/files`, but that API only accepts `opus` / `mp4` / `pdf` / `doc` / `xls` / `ppt` / `stream`. Anything else is rejected.
+- **Fix:** map known extensions explicitly (`.mp4`/`.mov` → `mp4` media, `.opus` → `opus` audio, `.pdf` → `pdf`, `.doc`/`.docx` → `doc`, `.xls`/`.xlsx` → `xls`, `.ppt`/`.pptx` → `ppt`) and send **every other extension as `stream`** with `msg_type` `file`. Never pass a raw extension as `file_type`. Verified live 2026-12-06: the same SVG re-sent successfully after the fix (file_key `file_v3_00184_96a9be9d-bffa-4558-b1d0-778bd036675g`).
+
 ---
 
 *End of list. If you hit a new group pitfall, add it here with the same three parts: what happened → why → fix.*
