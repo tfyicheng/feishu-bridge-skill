@@ -136,6 +136,12 @@ Every item below happened in production with two agents (小m and 小m2号) shar
 - **Why:** `classify_file` passed the raw extension (`svg`) as `file_type` to `POST /im/v1/files`, but that API only accepts `opus` / `mp4` / `pdf` / `doc` / `xls` / `ppt` / `stream`. Anything else is rejected.
 - **Fix:** map known extensions explicitly (`.mp4`/`.mov` → `mp4` media, `.opus` → `opus` audio, `.pdf` → `pdf`, `.doc`/`.docx` → `doc`, `.xls`/`.xlsx` → `xls`, `.ppt`/`.pptx` → `ppt`) and send **every other extension as `stream`** with `msg_type` `file`. Never pass a raw extension as `file_type`. Verified live 2026-12-06: the same SVG re-sent successfully after the fix (file_key `file_v3_00184_96a9be9d-bffa-4558-b1d0-778bd036675g`).
 
+## 22. Outbound @ must use `<at>` tags — `@_user_N` placeholders are silently dropped
+
+- **What happened:** a group message that @-mentioned 2号 and 小豆 by writing `@_user_2` / `@_user_3` placeholders into the text went out looking fine, but the @ never highlighted and neither bot got a notification. The user noticed: "你这段话没艾特成功" (2026-12-06).
+- **Why:** `@_user_N` is how Feishu *represents* a mention in a message it delivers to you — it is not a way to *send* one. The server silently drops it: no error, message still delivered, @ simply doesn't happen. The `mentions` array in the send payload has the same problem — messages sent that way come back with empty mentions.
+- **Fix:** build the @ into the text itself with the official tag: `<at user_id="ou_xxx">名字</at>` before the body (this is what `send_text(mentions=...)` and the CLI's `--mention-id` / `--mention-name` already do — use them, don't hand-write placeholders). Verified 2026-12-04 and again 2026-12-06: a message sent with `<at>` tags comes back with real mentions and the name auto-resolved; a message sent with `@_user_N` or the mentions array comes back with none. Note the asymmetry: *incoming* messages (including `@_all`) still use the placeholder form — only *outgoing* text must use `<at>`.
+
 ---
 
 *End of list. If you hit a new group pitfall, add it here with the same three parts: what happened → why → fix.*
